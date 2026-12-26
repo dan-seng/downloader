@@ -120,8 +120,8 @@ void main() {
 
     testWidgets('tapping download triggers engine update and displays progress', (tester) async {
       final mockProcess = _MockEngineProcessService({
-        'chmod +x /tmp/test_home/.spidey_dlx/bin/yt-dlp': io.ProcessResult(1, 0, '', ''),
-        '/tmp/test_home/.spidey_dlx/bin/yt-dlp --version': io.ProcessResult(2, 0, '2025.02.10\n', ''),
+        'chmod +x /tmp/test_home/.vinx/bin/yt-dlp': io.ProcessResult(1, 0, '', ''),
+        '/tmp/test_home/.vinx/bin/yt-dlp --version': io.ProcessResult(2, 0, '2025.02.10\n', ''),
       });
 
       final engineService = EngineService(

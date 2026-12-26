@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io' as io;
+import 'package:path_provider/path_provider.dart' as pp;
 import '../models/download_archive_item.dart';
 
 /// Service managing persistent on-disk JSON archiving of completed downloads.
@@ -15,19 +16,42 @@ class ArchiveService {
       return custom;
     }
 
+    if (io.Platform.isAndroid) {
+      try {
+        final supportDir = await pp.getApplicationSupportDirectory();
+        if (!supportDir.existsSync()) {
+          supportDir.createSync(recursive: true);
+        }
+        return '${supportDir.path}/library_archive.json';
+      } catch (_) {
+        final docsDir = await pp.getApplicationDocumentsDirectory();
+        if (!docsDir.existsSync()) {
+          docsDir.createSync(recursive: true);
+        }
+        return '${docsDir.path}/library_archive.json';
+      }
+    }
+
     final home = io.Platform.environment['HOME'] ??
         io.Platform.environment['USERPROFILE'] ??
         io.Directory.current.path;
 
-    final configDir = io.Directory('$home/.spidey_dlx');
-    if (!configDir.existsSync()) {
+    // Prefer ~/.vinx, falling back to legacy ~/.spidey_dlx if it already exists.
+    final legacyFile = io.File('$home/.spidey_dlx/library_archive.json');
+    final newDir = io.Directory('$home/.vinx');
+    final newFile = io.File('${newDir.path}/library_archive.json');
+    if (legacyFile.existsSync() && !newFile.existsSync()) {
+      return legacyFile.path;
+    }
+
+    if (!newDir.existsSync()) {
       try {
-        configDir.createSync(recursive: true);
+        newDir.createSync(recursive: true);
       } catch (_) {
-        return '$home/.spidey_dlx_archive.json';
+        return '$home/.vinx_archive.json';
       }
     }
-    return '${configDir.path}/library_archive.json';
+    return newFile.path;
   }
 
   /// Loads all archived downloads from disk, refreshing live file status.

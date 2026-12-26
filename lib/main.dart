@@ -6,10 +6,11 @@ import 'features/home/presentation/home_screen.dart';
 import 'services/download_service.dart';
 import 'services/engine_service.dart';
 import 'services/process_service.dart';
+import 'services/settings_service.dart';
 import 'services/storage_service.dart';
 import 'services/ytdlp_service.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
   // Initialize infrastructure and services
@@ -24,6 +25,8 @@ void main() {
     engineService: engineService,
   );
   const storageService = StorageService();
+  const settingsService = SettingsService();
+  final savedSettings = await settingsService.load();
 
   // Initialize business controllers
   final videoController = VideoController(ytDlpService: ytDlpService);
@@ -31,9 +34,13 @@ void main() {
     downloadService: downloadService,
     storageService: storageService,
     engineService: engineService,
+    settingsService: settingsService,
   );
 
-  final themeModeNotifier = ValueNotifier<ThemeMode>(ThemeMode.system);
+  final themeModeNotifier = ValueNotifier<ThemeMode>(savedSettings.themeMode);
+  themeModeNotifier.addListener(() {
+    downloadController.setThemeMode(themeModeNotifier.value);
+  });
 
   runApp(VideoDownloaderApp(
     videoController: videoController,

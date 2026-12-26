@@ -213,8 +213,50 @@ class YtDlpService {
     return 'Unable to retrieve video information. Please check the URL and try again.';
   }
 
+  bool _isYouTubeUrl(String url) {
+    final host = Uri.tryParse(url)?.host.toLowerCase() ?? '';
+    return host == 'youtu.be' ||
+        host.endsWith('.youtu.be') ||
+        host == 'youtube.com' ||
+        host.endsWith('.youtube.com') ||
+        host == 'youtube-nocookie.com' ||
+        host.endsWith('.youtube-nocookie.com');
+  }
+
+  String _mapExplodeErrorMessage(Object error) {
+    final raw = error.toString().toLowerCase();
+    if (raw.contains('timeout') || raw.contains('timed out')) {
+      return 'Connection timed out. Please check your internet and try again.';
+    }
+    if (raw.contains('socketexception') ||
+        raw.contains('failed host lookup') ||
+        raw.contains('network is unreachable') ||
+        raw.contains('connection refused')) {
+      return 'Unable to connect. Please check your internet connection.';
+    }
+    if (raw.contains('unavailable') || raw.contains('video unavailable')) {
+      return 'This video is unavailable or has been removed.';
+    }
+    if (raw.contains('private')) {
+      return 'This video is private and cannot be accessed.';
+    }
+    if (raw.contains('age') || raw.contains('sign in') || raw.contains('login')) {
+      return 'This video is age-restricted or requires login.';
+    }
+    if (raw.contains('invalid') && raw.contains('id')) {
+      return 'Invalid YouTube link. Please check the URL and try again.';
+    }
+    return 'Unable to load video details. Please verify the link and try again.';
+  }
+
   /// Extracts playlist metadata using the pure Dart youtube_explode_dart engine on Android.
   Future<PlaylistInfo> _fetchPlaylistFromExplode(String url) async {
+    if (!_isYouTubeUrl(url)) {
+      throw const YtDlpException(
+        'Only YouTube links are supported on Android right now. Use VINX Desktop for other sites.',
+        technicalDetails: 'Non-YouTube host passed to mobile engine',
+      );
+    }
     final yt = createMobileYoutubeExplode();
     try {
       final playlist = await yt.playlists.get(url);
@@ -238,7 +280,7 @@ class YtDlpService {
       );
     } catch (e) {
       throw YtDlpException(
-        'Failed to interpret playlist: $e',
+        _mapExplodeErrorMessage(e),
         technicalDetails: e.toString(),
       );
     } finally {
@@ -248,6 +290,12 @@ class YtDlpService {
 
   /// Extracts video metadata using the pure Dart youtube_explode_dart engine on Android.
   Future<VideoInfo> _fetchVideoFromExplode(String url) async {
+    if (!_isYouTubeUrl(url)) {
+      throw const YtDlpException(
+        'Only YouTube links are supported on Android right now. Use VINX Desktop for other sites.',
+        technicalDetails: 'Non-YouTube host passed to mobile engine',
+      );
+    }
     final yt = createMobileYoutubeExplode();
     try {
       final video = await yt.videos.get(url).timeout(const Duration(seconds: 20));
@@ -321,7 +369,7 @@ class YtDlpService {
       );
     } catch (e) {
       throw YtDlpException(
-        'Failed to fetch video details: $e',
+        _mapExplodeErrorMessage(e),
         technicalDetails: e.toString(),
       );
     } finally {

@@ -13,6 +13,7 @@ class VideoFormat {
   final String? formatNote;
   final String? resolution;
   final double? tbr;
+  final String? protocol;
 
   const VideoFormat({
     required this.formatId,
@@ -26,6 +27,7 @@ class VideoFormat {
     this.formatNote,
     this.resolution,
     this.tbr,
+    this.protocol,
   });
 
   /// Factory constructor to parse yt-dlp format JSON with resilient type conversion.
@@ -62,6 +64,7 @@ class VideoFormat {
       formatNote: json['format_note'] as String?,
       resolution: json['resolution'] as String?,
       tbr: tbr,
+      protocol: json['protocol'] as String?,
     );
   }
 
@@ -96,6 +99,41 @@ class VideoFormat {
 
   /// Formatted file size string.
   String get formattedFileSize => Formatters.formatBytes(fileSize);
+
+  /// Whether this format uses a universally supported H.264 video codec.
+  bool get isH264 =>
+      videoCodec != null &&
+      (videoCodec!.toLowerCase().startsWith('avc1') ||
+          videoCodec!.toLowerCase().startsWith('h264'));
+
+  /// Whether this format uses a universally supported AAC audio codec.
+  bool get isAac =>
+      audioCodec != null &&
+      (audioCodec!.toLowerCase().startsWith('mp4a') ||
+          audioCodec!.toLowerCase().startsWith('aac'));
+
+  /// Whether this format reports an exact byte size from the extractor.
+  bool get hasExactSize => fileSize != null && fileSize! > 0;
+
+  /// Whether this stream is delivered over HLS (`m3u8` / `m3u8_native`),
+  /// whose `tbr` values are typically peak bandwidth rather than average bitrate.
+  bool get isHls =>
+      protocol != null && protocol!.toLowerCase().contains('m3u8');
+
+  /// Returns exact [fileSize] when available, or estimates bytes from bitrate and [duration].
+  int? estimatedSizeBytes(Duration? duration) {
+    if (fileSize != null && fileSize! > 0) return fileSize;
+    if (tbr != null && tbr! > 0 && duration != null && duration.inSeconds > 0) {
+      return ((tbr! * 1000.0 / 8.0) * duration.inSeconds).round();
+    }
+    return null;
+  }
+
+  /// Whether [estimatedSizeBytes] relies on bitrate estimation rather than an exact byte count.
+  bool isSizeApproximated(Duration? duration) {
+    return (fileSize == null || fileSize! <= 0) &&
+        estimatedSizeBytes(duration) != null;
+  }
 
   @override
   String toString() =>

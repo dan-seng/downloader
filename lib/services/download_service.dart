@@ -110,6 +110,8 @@ class DownloadService {
 
     final ffmpegDir = engineService?.getFfmpegDirectory();
 
+    final ffmpegAvailable = engineService?.cachedEngineInfo?.ffmpegAvailable ?? false;
+
     final arguments = [
       '--newline',
       '--progress-template',
@@ -149,11 +151,16 @@ class DownloadService {
         ],
       ] else ...[
         '--merge-output-format',
-        'mp4',
-        if (audioConfig?.embedMetadata == true) '--add-metadata',
+        quality.extension.isNotEmpty ? quality.extension : 'mp4',
+        if (ffmpegAvailable && (audioConfig?.embedThumbnail ?? true)) ...[
+          '--embed-thumbnail',
+          '--convert-thumbnails',
+          'jpg',
+        ],
+        if (audioConfig?.embedMetadata ?? true) '--add-metadata',
       ],
       '-o',
-      '$destinationDirectory/%(title)s.%(ext)s',
+      '$destinationDirectory/%(title)s [${_buildDesktopQualityTag(quality, audioConfig, clip)}].%(ext)s',
       '--no-playlist',
       task.url,
     ];
@@ -161,7 +168,7 @@ class DownloadService {
     final stderrBuffer = StringBuffer();
 
     if (clip != null && clip.isEnabled) {
-      onLog?.call('spidey-trim: slicing section ${clip.toSectionArgument()} with keyframe precision');
+      onLog?.call('vinx-trim: slicing section ${clip.toSectionArgument()} with keyframe precision');
     }
 
     try {
@@ -179,28 +186,53 @@ class DownloadService {
         return;
       }
 
-      // Handle standard output stream
-      process.stdout
+      // Handle standard output stream and track completion so trailing lines aren't dropped.
+      final stdoutDone = Completer<void>();
+      final stdoutSub = process.stdout
           .transform(utf8.decoder)
           .transform(const LineSplitter())
-          .listen((line) {
-        _parseStdoutLine(line, task);
-        onProgress(task);
-        if (onLog != null) {
-          final clean = sanitizeLog(line);
-          if (clean.isNotEmpty) onLog(clean);
-        }
-      });
+          .listen(
+        (line) {
+          _parseStdoutLine(line, task);
+          onProgress(task);
+          if (onLog != null) {
+            final clean = sanitizeLog(line);
+            if (clean.isNotEmpty) onLog(clean);
+          }
+        },
+        onDone: () {
+          if (!stdoutDone.isCompleted) stdoutDone.complete();
+        },
+        onError: (_) {
+          if (!stdoutDone.isCompleted) stdoutDone.complete();
+        },
+      );
 
-      // Handle standard error stream
-      process.stderr
+      // Handle standard error stream and track completion so final errors aren't dropped.
+      final stderrDone = Completer<void>();
+      final stderrSub = process.stderr
           .transform(utf8.decoder)
           .transform(const LineSplitter())
-          .listen((line) {
-        stderrBuffer.writeln(line);
-      });
+          .listen(
+        (line) {
+          stderrBuffer.writeln(line);
+        },
+        onDone: () {
+          if (!stderrDone.isCompleted) stderrDone.complete();
+        },
+        onError: (_) {
+          if (!stderrDone.isCompleted) stderrDone.complete();
+        },
+      );
 
       final exitCode = await process.exitCode;
+      try {
+        await Future.wait([stdoutDone.future, stderrDone.future])
+            .timeout(const Duration(seconds: 2));
+      } catch (_) {
+        await stdoutSub.cancel();
+        await stderrSub.cancel();
+      }
       _activeProcess = null;
 
       if (task.status == DownloadStatus.cancelled || _cancelled) {
@@ -287,7 +319,35 @@ class DownloadService {
       task.destinationPath = trimmed.substring(28).trim();
     } else if (trimmed.contains('has already been downloaded')) {
       task.progress = 1.0;
+      const prefix = '[download] ';
+      const suffix = ' has already been downloaded';
+      final start = trimmed.indexOf(prefix);
+      final end = trimmed.indexOf(suffix);
+      if (start != -1 && end > start + prefix.length) {
+        final existingPath = trimmed.substring(start + prefix.length, end).trim();
+        if (existingPath.isNotEmpty) {
+          task.destinationPath = existingPath;
+        }
+      }
     }
+  }
+
+  String _buildDesktopQualityTag(
+    QualityOption quality,
+    AudioConfig? audioConfig,
+    TimeRangeClip? clip,
+  ) {
+    final baseTag = quality.isAudioOnly
+        ? (audioConfig != null
+            ? '${audioConfig.format.id.toUpperCase()} ${audioConfig.bitrate.id}'
+            : quality.extension.toUpperCase())
+        : (quality.height != null && quality.height! > 0
+            ? '${quality.height}p'
+            : '%(height)sp');
+    if (clip != null && clip.isEnabled) {
+      return '$baseTag clip';
+    }
+    return baseTag;
   }
 
   void _parseProgressPayload(String payload, DownloadTask task) {
@@ -371,7 +431,7 @@ class DownloadService {
   /// Sanitizes output lines to remove internal engine and binary names.
   static String sanitizeLog(String raw) {
     return raw
-        .replaceAll(RegExp(r'yt[-_]?dlp', caseSensitive: false), 'spidey_engine')
+        .replaceAll(RegExp(r'yt[-_]?dlp', caseSensitive: false), 'vinx_engine')
         .replaceAll(RegExp(r'\[youtube\]', caseSensitive: false), '[engine]')
         .trim();
   }
@@ -387,6 +447,7 @@ class DownloadService {
   }) async {
     final yt = createMobileYoutubeExplode();
     _activeMobileYt = yt;
+    io.File? partFile;
 
     try {
       onLog?.call('\$ vinx-native-download --id ${video.id}');
@@ -444,9 +505,14 @@ class DownloadService {
         targetStream ??= manifest.muxed.firstWhereOrNull((s) => s.tag.toString() == quality.id);
         // If not exact match, prefer highest muxed stream so the video has sound
         targetStream ??= manifest.muxed.isNotEmpty ? manifest.muxed.withHighestBitrate() : null;
-        // Fallback to video-only if no muxed stream exists
-        targetStream ??= manifest.videoOnly.firstWhereOrNull((s) => s.tag.toString() == quality.id) ??
-            (manifest.videoOnly.isNotEmpty ? manifest.videoOnly.withHighestBitrate() : null);
+        // Fallback to video-only if no muxed stream exists, with explicit warning
+        if (targetStream == null) {
+          targetStream = manifest.videoOnly.firstWhereOrNull((s) => s.tag.toString() == quality.id) ??
+              (manifest.videoOnly.isNotEmpty ? manifest.videoOnly.withHighestBitrate() : null);
+          if (targetStream != null) {
+            onLog?.call('[Warning] No combined video+audio stream available; downloading video-only track.');
+          }
+        }
 
         if (targetStream != null) {
           fileExt = targetStream.container.name;
@@ -494,7 +560,24 @@ class DownloadService {
       }
 
       final sanitizedTitle = video.title.replaceAll(RegExp(r'[\\/:*?"<>|\r\n\t]'), '_').trim();
-      final targetFile = io.File('$activeDirectory/$sanitizedTitle.$fileExt');
+      final baseName = sanitizedTitle.isNotEmpty ? sanitizedTitle : video.id;
+      final qualityTag = isAudio
+          ? fileExt.toUpperCase()
+          : (targetStream is yt_exp.VideoStreamInfo
+              ? '${targetStream.videoResolution.height}p'
+              : (quality.height != null ? '${quality.height}p' : 'video'));
+      var targetFile = io.File('$activeDirectory/$baseName [$qualityTag].$fileExt');
+      var duplicateIndex = 1;
+      while (await targetFile.exists()) {
+        targetFile = io.File('$activeDirectory/$baseName [$qualityTag] ($duplicateIndex).$fileExt');
+        duplicateIndex++;
+      }
+      partFile = io.File('${targetFile.path}.part');
+      if (await partFile.exists()) {
+        try {
+          await partFile.delete();
+        } catch (_) {}
+      }
 
       onLog?.call('[Engine] Destination: ${targetFile.path}');
       final totalBytes = targetStream.size.totalBytes;
@@ -519,7 +602,7 @@ class DownloadService {
         onProgress(task);
       }
 
-      var output = targetFile.openWrite();
+      var output = partFile.openWrite();
       final httpClient = MobileYoutubeHttpClient();
       _activeHttpClient = httpClient;
       var downloadedViaChunks = false;
@@ -627,12 +710,12 @@ class DownloadService {
               await output.flush();
               await output.close();
             } catch (_) {}
-            if (await targetFile.exists()) {
+            if (await partFile.exists()) {
               try {
-                await targetFile.delete();
+                await partFile.delete();
               } catch (_) {}
             }
-            output = targetFile.openWrite();
+            output = partFile.openWrite();
             receivedBytes = 0;
             downloadedViaChunks = false;
           }
@@ -653,12 +736,17 @@ class DownloadService {
               final elapsedSeconds = now.difference(startTime).inMilliseconds / 1000.0;
               final speedBytesPerSec = elapsedSeconds > 0 ? (receivedBytes / elapsedSeconds) : 0.0;
               final progress = totalBytes > 0 ? (receivedBytes / totalBytes).clamp(0.0, 1.0) : 0.0;
+              Duration? eta;
+              if (totalBytes > 0 && speedBytesPerSec > 0 && totalBytes > receivedBytes) {
+                eta = Duration(seconds: ((totalBytes - receivedBytes) / speedBytesPerSec).round());
+              }
 
               if (task != null && !_cancelled) {
                 task.transferredBytes = receivedBytes;
                 task.totalBytes = totalBytes > 0 ? totalBytes : null;
                 task.progress = progress;
                 task.speed = speedBytesPerSec;
+                task.eta = eta;
                 task.destinationPath = targetFile.path;
                 onProgress(task);
               }
@@ -688,7 +776,7 @@ class DownloadService {
       }
 
       if (_cancelled) {
-        if (await targetFile.exists()) await targetFile.delete();
+        if (await partFile.exists()) await partFile.delete();
         if (task != null) {
           task.status = DownloadStatus.cancelled;
           task.progress = 0.0;
@@ -697,6 +785,10 @@ class DownloadService {
         }
         onLog?.call('[Engine] Download cancelled.');
         return;
+      }
+
+      if (await partFile.exists()) {
+        await partFile.rename(targetFile.path);
       }
 
       if (task != null) {
@@ -721,6 +813,11 @@ class DownloadService {
         }
       }
     } catch (e) {
+      if (partFile != null) {
+        try {
+          if (await partFile.exists()) await partFile.delete();
+        } catch (_) {}
+      }
       if (_cancelled) return;
       final task = _currentTask;
       if (task != null) {

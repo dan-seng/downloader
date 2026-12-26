@@ -30,7 +30,8 @@ class NotificationService {
         _processRunner = processRunner ?? io.Process.run;
 
   /// Checks if desktop notification delivery is supported on the current platform.
-  bool get isSupported => io.Platform.isLinux || io.Platform.isMacOS || io.Platform.isWindows;
+  /// Currently implemented via `notify-send` on Linux.
+  bool get isSupported => io.Platform.isLinux;
 
   /// Plays the freedesktop completion sound cue.
   Future<void> playNotificationSound() async {

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' as io;
+import 'dart:isolate';
 import 'package:archive/archive_io.dart';
 import 'process_service.dart';
 
@@ -45,7 +46,7 @@ class EngineInfo {
   String get sourceLabel {
     switch (ytdlpSource) {
       case EngineBinarySource.userBin:
-        return 'USER VAULT (~/.spidey_dlx/bin)';
+        return 'USER VAULT';
       case EngineBinarySource.bundled:
         return 'APP BUNDLE';
       case EngineBinarySource.systemPath:
@@ -58,7 +59,7 @@ class EngineInfo {
   String get ffmpegSourceLabel {
     switch (ffmpegSource) {
       case EngineBinarySource.userBin:
-        return 'USER VAULT (~/.spidey_dlx/bin)';
+        return 'USER VAULT';
       case EngineBinarySource.bundled:
         return 'APP BUNDLE';
       case EngineBinarySource.systemPath:
@@ -120,15 +121,19 @@ class EngineService {
     return 'ffprobe';
   }
 
-  /// Resolves the user-writable binary directory (~/.spidey_dlx/bin).
+  /// Resolves the user-writable binary directory.
+  /// Prefers `~/.vinx/bin`, falling back to legacy `~/.spidey_dlx/bin` if it already exists.
   String getUserBinDirectory() {
-    if (customHomeDir != null && customHomeDir!.isNotEmpty) {
-      return '$customHomeDir/.spidey_dlx/bin';
+    final home = (customHomeDir != null && customHomeDir!.isNotEmpty)
+        ? customHomeDir!
+        : (io.Platform.environment['HOME'] ??
+            io.Platform.environment['USERPROFILE'] ??
+            io.Directory.current.path);
+    final legacyDir = '$home/.spidey_dlx/bin';
+    if (io.Directory(legacyDir).existsSync()) {
+      return legacyDir;
     }
-    final home = io.Platform.environment['HOME'] ??
-        io.Platform.environment['USERPROFILE'] ??
-        io.Directory.current.path;
-    return '$home/.spidey_dlx/bin';
+    return '$home/.vinx/bin';
   }
 
   /// Full path to the user-space yt-dlp binary.
@@ -387,40 +392,99 @@ class EngineService {
     return newInfo;
   }
 
-  /// Extracts ffmpeg and ffprobe executables from a downloaded archive into the target directory.
+  /// Extracts ffmpeg and ffprobe executables from a downloaded archive into [targetDir].
+  /// Supports `.tar.xz`/`.tar.gz`/`.tar` via system `tar` on Unix and `.zip` via background isolate.
   Future<void> _extractFfmpegArchive(io.File archiveFile, io.Directory targetDir) async {
-    if (!archiveFile.existsSync()) return;
-    final path = archiveFile.path.toLowerCase();
-    if (path.endsWith('.zip') || path.endsWith('.tmp')) {
-      final bytes = archiveFile.readAsBytesSync();
-      // If the file is small dummy mock content in tests, skip zip decoding
-      if (bytes.length < 22) return;
-      try {
-        final archive = ZipDecoder().decodeBytes(bytes);
-        for (final file in archive.files) {
-          if (file.isFile) {
-            final lower = file.name.toLowerCase();
-            final isFfmpeg = lower.endsWith('ffmpeg.exe') ||
-                lower.endsWith('/ffmpeg') ||
-                lower == 'ffmpeg';
-            final isFfprobe = lower.endsWith('ffprobe.exe') ||
-                lower.endsWith('/ffprobe') ||
-                lower == 'ffprobe';
+    if (!await archiveFile.exists()) return;
+    final size = await archiveFile.length();
+    // Skip tiny dummy mock content used in unit tests.
+    if (size < 22) return;
 
-            if (isFfmpeg || isFfprobe) {
-              final baseName = file.name.split('/').last.split('\\').last;
-              final outFile = io.File('${targetDir.path}/$baseName');
-              outFile.writeAsBytesSync(file.content as List<int>);
+    final path = archiveFile.path.toLowerCase();
+    final isTarArchive = path.endsWith('.tar.xz') ||
+        path.endsWith('.tar.gz') ||
+        path.endsWith('.tgz') ||
+        path.endsWith('.tar');
+
+    // Inspect magic bytes when file uses a generic .tmp suffix.
+    var detectedTar = isTarArchive;
+    var detectedZip = path.endsWith('.zip');
+    if (!detectedTar && !detectedZip) {
+      final header = await archiveFile.openRead(0, 6).expand((b) => b).toList();
+      if (header.length >= 2 && header[0] == 0x50 && header[1] == 0x4B) {
+        detectedZip = true;
+      } else if (header.length >= 6 &&
+          header[0] == 0xFD &&
+          header[1] == 0x37 &&
+          header[2] == 0x7A &&
+          header[3] == 0x58 &&
+          header[4] == 0x5A &&
+          header[5] == 0x00) {
+        detectedTar = true;
+      } else if (header.length >= 2 && header[0] == 0x1F && header[1] == 0x8B) {
+        detectedTar = true;
+      }
+    }
+
+    if (detectedTar) {
+      final extractDir = await io.Directory('${targetDir.path}/.ffmpeg_extract').create(recursive: true);
+      try {
+        final result = await _processService.run(
+          'tar',
+          ['-xf', archiveFile.path, '-C', extractDir.path],
+        );
+        if (result.exitCode != 0) {
+          throw io.ProcessException(
+            'tar',
+            ['-xf', archiveFile.path],
+            result.stderr.toString(),
+            result.exitCode,
+          );
+        }
+        await for (final entity in extractDir.list(recursive: true, followLinks: false)) {
+          if (entity is io.File) {
+            final name = entity.uri.pathSegments.last;
+            if (name == 'ffmpeg' || name == 'ffprobe' || name == 'ffmpeg.exe' || name == 'ffprobe.exe') {
+              await entity.copy('${targetDir.path}/$name');
             }
           }
         }
-      } catch (_) {
-        // Fallback for non-zip mock archives in unit tests
+      } finally {
+        if (await extractDir.exists()) {
+          try {
+            await extractDir.delete(recursive: true);
+          } catch (_) {}
+        }
       }
+      return;
+    }
+
+    if (detectedZip) {
+      final archivePath = archiveFile.path;
+      final outDirPath = targetDir.path;
+      await Isolate.run(() {
+        final bytes = io.File(archivePath).readAsBytesSync();
+        final archive = ZipDecoder().decodeBytes(bytes);
+        for (final file in archive.files) {
+          if (!file.isFile) continue;
+          final lower = file.name.toLowerCase();
+          final isFfmpeg = lower.endsWith('ffmpeg.exe') ||
+              lower.endsWith('/ffmpeg') ||
+              lower == 'ffmpeg';
+          final isFfprobe = lower.endsWith('ffprobe.exe') ||
+              lower.endsWith('/ffprobe') ||
+              lower == 'ffprobe';
+
+          if (isFfmpeg || isFfprobe) {
+            final baseName = file.name.split('/').last.split('\\').last;
+            io.File('$outDirPath/$baseName').writeAsBytesSync(file.content as List<int>);
+          }
+        }
+      });
     }
   }
 
-  /// Downloads and installs FFmpeg into the user bin vault (~/.spidey_dlx/bin).
+  /// Downloads and installs FFmpeg into the user bin vault.
   Future<EngineInfo> downloadOrUpdateFfmpeg({
     void Function(double progress, String status)? onProgress,
   }) async {
@@ -430,7 +494,15 @@ class EngineService {
     }
 
     final downloadUri = getFfmpegDownloadUri();
-    final tempArchive = io.File('${binDir.path}/ffmpeg_archive.tmp');
+    final lowerPath = downloadUri.path.toLowerCase();
+    final archiveExt = lowerPath.endsWith('.tar.xz')
+        ? '.tar.xz'
+        : lowerPath.endsWith('.tar.gz')
+            ? '.tar.gz'
+            : lowerPath.endsWith('.zip')
+                ? '.zip'
+                : '.tmp';
+    final tempArchive = io.File('${binDir.path}/ffmpeg_archive$archiveExt');
 
     onProgress?.call(0.05, 'Connecting to FFmpeg release server...');
 
@@ -525,16 +597,25 @@ class EngineService {
       }
 
       final sink = tmpFile.openWrite();
-      await for (final chunk in response) {
-        sink.add(chunk);
-        receivedBytes += chunk.length;
-        if (totalBytes > 0 && onProgress != null) {
-          final ratio = (receivedBytes / totalBytes).clamp(0.0, 1.0);
-          onProgress(ratio, 'Downloading engine (${(ratio * 100).toStringAsFixed(0)}%)...');
+      try {
+        await for (final chunk in response) {
+          sink.add(chunk);
+          receivedBytes += chunk.length;
+          if (totalBytes > 0 && onProgress != null) {
+            final ratio = (receivedBytes / totalBytes).clamp(0.0, 1.0);
+            onProgress(ratio, 'Downloading engine (${(ratio * 100).toStringAsFixed(0)}%)...');
+          }
         }
+        await sink.flush();
+      } catch (_) {
+        await sink.close();
+        if (tmpFile.existsSync()) {
+          try {
+            tmpFile.deleteSync();
+          } catch (_) {}
+        }
+        rethrow;
       }
-
-      await sink.flush();
       await sink.close();
 
       if (destination.existsSync()) {

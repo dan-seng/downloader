@@ -98,7 +98,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (widget.videoController.isLoading) return;
     final text = _urlController.text.trim();
     if (text.isNotEmpty) {
-      widget.downloadController.addLog('\$ spidey-fetch $text');
+      widget.downloadController.addLog('\$ vinx-fetch $text');
       widget.videoController.analyzeUrl(text).then((_) {
         if (widget.videoController.errorMessage != null) {
           widget.downloadController.checkForEngineUpdates();
@@ -1724,7 +1724,11 @@ class _HomeScreenState extends State<HomeScreen> {
                                   ),
                                 ),
                                 Text(
-                                  dlCtrl.selectedQuality?.label ?? 'AUTO (HIGHEST)',
+                                  dlCtrl.selectedQuality != null
+                                      ? (dlCtrl.selectedQuality!.formattedSize.isNotEmpty
+                                          ? '${dlCtrl.selectedQuality!.label} · ${dlCtrl.selectedQuality!.formattedSize}'
+                                          : dlCtrl.selectedQuality!.label)
+                                      : 'AUTO (HIGHEST)',
                                   style: TextStyle(
                                     fontSize: 11,
                                     fontWeight: FontWeight.bold,
@@ -2280,12 +2284,45 @@ class _HomeScreenState extends State<HomeScreen> {
                                 color: textHi,
                               ),
                               items: dlCtrl.availableQualities.map((option) {
-                                final sizeTag = option.formattedSize.isNotEmpty
-                                    ? ' (${option.formattedSize})'
-                                    : '';
+                                final sizeText = option.formattedSize.isNotEmpty
+                                    ? option.formattedSize
+                                    : 'Size N/A';
                                 return DropdownMenuItem(
                                   value: option,
-                                  child: Text('${option.label}$sizeTag'),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(option.label),
+                                      const SizedBox(width: 10),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 6,
+                                          vertical: 2,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: option.formattedSize.isNotEmpty
+                                              ? (isDark ? Colors.white12 : Colors.black12)
+                                              : Colors.transparent,
+                                          borderRadius: BorderRadius.circular(4),
+                                          border: Border.all(
+                                            color: borderLit.withValues(alpha: 0.6),
+                                            width: 0.8,
+                                          ),
+                                        ),
+                                        child: Text(
+                                          sizeText,
+                                          style: TextStyle(
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.w600,
+                                            fontFamily: 'monospace',
+                                            color: option.formattedSize.isNotEmpty
+                                                ? textHi
+                                                : textDim,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 );
                               }).toList(),
                               onChanged: (QualityOption? opt) {
@@ -2835,9 +2872,12 @@ class _HomeScreenState extends State<HomeScreen> {
                                     color: textHi,
                                   ),
                                   items: dlCtrl.availableQualities.map((option) {
+                                    final sizeTag = option.formattedSize.isNotEmpty
+                                        ? '  ·  ${option.formattedSize}'
+                                        : '';
                                     return DropdownMenuItem(
                                       value: option,
-                                      child: Text(option.label),
+                                      child: Text('${option.label}$sizeTag'),
                                     );
                                   }).toList(),
                                   onChanged: isBatchRunning
