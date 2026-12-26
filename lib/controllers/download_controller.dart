@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:io' as io;
-import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 import '../models/audio_config.dart';
 import '../models/download_archive_item.dart';
 import '../models/download_task.dart';
@@ -13,6 +13,7 @@ import '../services/archive_service.dart';
 import '../services/download_service.dart';
 import '../services/engine_service.dart';
 import '../services/notification_service.dart';
+import '../services/settings_service.dart';
 import '../services/storage_service.dart';
 import '../core/native/mobile_native_bridge.dart';
 
@@ -34,6 +35,8 @@ class DownloadController extends ChangeNotifier {
   final NotificationService _notificationService;
   final ArchiveService _archiveService;
   final EngineService _engineService;
+  final SettingsService? settingsService;
+  ThemeMode _themeMode = ThemeMode.system;
 
   String _downloadDirectory = '';
   QualityOption? _selectedQuality;
@@ -65,6 +68,7 @@ class DownloadController extends ChangeNotifier {
     NotificationService? notificationService,
     ArchiveService? archiveService,
     EngineService? engineService,
+    this.settingsService,
   })  : _engineService = engineService ?? EngineService(),
         _storageService = storageService ?? const StorageService(),
         _notificationService = notificationService ?? NotificationService(),
@@ -161,6 +165,7 @@ class DownloadController extends ChangeNotifier {
   void setSpeedLimit(SpeedLimit limit) {
     _speedLimit = limit;
     addLog('bandwidth throttle set: ${limit.label}');
+    _persistSettings();
     notifyListeners();
   }
 
@@ -220,6 +225,7 @@ class DownloadController extends ChangeNotifier {
   void updateAudioConfig(AudioConfig config) {
     _audioConfig = config;
     addLog('audio profile updated: ${_audioConfig.format.id.toUpperCase()} ${_audioConfig.bitrate.id} (art: ${_audioConfig.embedThumbnail}, tags: ${_audioConfig.embedMetadata})');
+    _persistSettings();
     notifyListeners();
   }
 
@@ -227,6 +233,7 @@ class DownloadController extends ChangeNotifier {
   void setAudioBitrate(AudioBitrate bitrate) {
     _audioConfig = _audioConfig.copyWith(bitrate: bitrate);
     addLog('audio bitrate set: ${bitrate.label}');
+    _persistSettings();
     notifyListeners();
   }
 
@@ -234,18 +241,21 @@ class DownloadController extends ChangeNotifier {
   void setAudioFormat(AudioFormat format) {
     _audioConfig = _audioConfig.copyWith(format: format);
     addLog('audio container set: ${format.label}');
+    _persistSettings();
     notifyListeners();
   }
 
   /// Toggles cover art embedding.
   void setEmbedThumbnail(bool embed) {
     _audioConfig = _audioConfig.copyWith(embedThumbnail: embed);
+    _persistSettings();
     notifyListeners();
   }
 
   /// Toggles ID3 / stream metadata tagging.
   void setEmbedMetadata(bool embed) {
     _audioConfig = _audioConfig.copyWith(embedMetadata: embed);
+    _persistSettings();
     notifyListeners();
   }
 
@@ -253,6 +263,7 @@ class DownloadController extends ChangeNotifier {
   void applyAudioPreset(AudioConfig preset) {
     _audioConfig = preset;
     addLog('applied audio preset: ${_audioConfig.format.id.toUpperCase()} ${_audioConfig.bitrate.label}');
+    _persistSettings();
     notifyListeners();
   }
 
@@ -280,7 +291,29 @@ class DownloadController extends ChangeNotifier {
     _notificationsEnabled = enabled;
     _notificationService.notificationsEnabled = enabled;
     addLog('desktop notifications ${enabled ? "enabled" : "muted"}');
+    _persistSettings();
     notifyListeners();
+  }
+
+  /// Updates the persisted theme mode preference.
+  void setThemeMode(ThemeMode mode) {
+    _themeMode = mode;
+    _persistSettings();
+  }
+
+  void _persistSettings() {
+    final svc = settingsService;
+    if (svc == null) return;
+    unawaited(svc.save(AppSettings(
+      themeMode: _themeMode,
+      downloadDirectory: _downloadDirectory.isNotEmpty ? _downloadDirectory : null,
+      notificationsEnabled: _notificationsEnabled,
+      audioFormat: _audioConfig.format,
+      audioBitrate: _audioConfig.bitrate,
+      embedThumbnail: _audioConfig.embedThumbnail,
+      embedMetadata: _audioConfig.embedMetadata,
+      speedLimit: _speedLimit,
+    )));
   }
 
   /// Loads persistent download archive from disk.
@@ -460,11 +493,32 @@ class DownloadController extends ChangeNotifier {
     }
   }
 
-  /// Initializes the default download directory from system paths, loads archive, and verifies engine packages.
+  /// Initializes the default download directory from system paths, restores saved settings,
+  /// loads archive, and verifies engine packages.
   Future<void> initialize({
     bool autoInstallMissing = true,
     bool autoCheckUpdates = true,
   }) async {
+    final svc = settingsService;
+    if (svc != null) {
+      final saved = await svc.load();
+      _themeMode = saved.themeMode;
+      _notificationsEnabled = saved.notificationsEnabled;
+      _notificationService.notificationsEnabled = saved.notificationsEnabled;
+      _speedLimit = saved.speedLimit;
+      _audioConfig = AudioConfig(
+        format: saved.audioFormat,
+        bitrate: saved.audioBitrate,
+        embedThumbnail: saved.embedThumbnail,
+        embedMetadata: saved.embedMetadata,
+      );
+      if (_downloadDirectory.isEmpty &&
+          saved.downloadDirectory != null &&
+          saved.downloadDirectory!.isNotEmpty &&
+          io.Directory(saved.downloadDirectory!).existsSync()) {
+        _downloadDirectory = saved.downloadDirectory!;
+      }
+    }
     if (_downloadDirectory.isEmpty) {
       _downloadDirectory = await _storageService.getDefaultDownloadsDirectory();
     }
@@ -702,6 +756,7 @@ class DownloadController extends ChangeNotifier {
     if (picked != null && picked.isNotEmpty) {
       _downloadDirectory = picked;
       addLog('destination folder set: $picked');
+      _persistSettings();
       notifyListeners();
     }
   }
@@ -712,6 +767,7 @@ class DownloadController extends ChangeNotifier {
     if (trimmed.isNotEmpty) {
       _downloadDirectory = trimmed;
       addLog('destination folder set: $trimmed');
+      _persistSettings();
       notifyListeners();
     }
   }
@@ -737,7 +793,7 @@ class DownloadController extends ChangeNotifier {
     }
 
     _errorMessage = null;
-    addLog('\$ spidey-get -f ${_selectedQuality!.id} "${video.title}"');
+    addLog('\$ vinx-get -f ${_selectedQuality!.id} "${video.title}"');
 
     if (_scheduleDelay.isDelayed) {
       final queuedTask = DownloadTask(
@@ -781,7 +837,7 @@ class DownloadController extends ChangeNotifier {
         onProgress: (task) {
           _currentTask = task;
           if (task.status == DownloadStatus.completed) {
-            if (!_recentQueue.any((t) => t.id == task.id)) {
+            if (!_recentQueue.any((t) => t.id == task.id && t.formatId == task.formatId)) {
               _recentQueue.insert(0, task);
             }
             addLog('download complete — saved to ${task.destinationPath}');
@@ -793,7 +849,7 @@ class DownloadController extends ChangeNotifier {
               qualityId: _selectedQuality?.id,
             );
           } else if (task.status == DownloadStatus.failed) {
-            if (!_recentQueue.any((t) => t.id == task.id)) {
+            if (!_recentQueue.any((t) => t.id == task.id && t.formatId == task.formatId)) {
               _recentQueue.insert(0, task);
             }
             addLog('download failed: ${task.errorMessage ?? "unknown error"}');
@@ -810,7 +866,7 @@ class DownloadController extends ChangeNotifier {
       if (current != null) {
         current.status = DownloadStatus.failed;
         current.errorMessage = _errorMessage;
-        if (!_recentQueue.any((t) => t.id == current.id)) {
+        if (!_recentQueue.any((t) => t.id == current.id && t.formatId == current.formatId)) {
           _recentQueue.insert(0, current);
         }
       }
@@ -853,21 +909,24 @@ class DownloadController extends ChangeNotifier {
         QualityOption(
           id: '1080p',
           label: '1080p (Full HD)',
-          formatSpecifier: 'bv*[height<=1080]+ba/b[height<=1080]',
+          formatSpecifier:
+              'bv*[height<=1080][vcodec^=avc1]+ba[acodec^=mp4a]/bv*[height<=1080][ext=mp4]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]',
           extension: 'mp4',
           height: 1080,
         ),
         QualityOption(
           id: '720p',
           label: '720p (HD)',
-          formatSpecifier: 'bv*[height<=720]+ba/b[height<=720]',
+          formatSpecifier:
+              'bv*[height<=720][vcodec^=avc1]+ba[acodec^=mp4a]/bv*[height<=720][ext=mp4]+ba[ext=m4a]/bv*[height<=720]+ba/b[height<=720]',
           extension: 'mp4',
           height: 720,
         ),
         QualityOption(
           id: '480p',
           label: '480p (SD)',
-          formatSpecifier: 'bv*[height<=480]+ba/b[height<=480]',
+          formatSpecifier:
+              'bv*[height<=480][vcodec^=avc1]+ba[acodec^=mp4a]/bv*[height<=480][ext=mp4]+ba[ext=m4a]/bv*[height<=480]+ba/b[height<=480]',
           extension: 'mp4',
           height: 480,
         ),
@@ -881,7 +940,8 @@ class DownloadController extends ChangeNotifier {
         QualityOption(
           id: 'best',
           label: 'Best Available',
-          formatSpecifier: 'bv*+ba/b',
+          formatSpecifier:
+              'bv*[vcodec^=avc1]+ba[acodec^=mp4a]/bv*[ext=mp4]+ba[ext=m4a]/bv*+ba/b',
           extension: 'mp4',
         ),
       ];
@@ -940,7 +1000,7 @@ class DownloadController extends ChangeNotifier {
       ));
     }
 
-    addLog('\$ spidey-batch-start: ${selectedItems.length} tracks queued with ${qualityToUse.label}');
+    addLog('\$ vinx-batch-start: ${selectedItems.length} tracks queued with ${qualityToUse.label}');
     notifyListeners();
 
     if (_scheduleDelay.isDelayed) {
@@ -1021,7 +1081,7 @@ class DownloadController extends ChangeNotifier {
     _currentTask = null;
     final completed =
         _batchQueue.where((t) => t.status == DownloadStatus.completed).length;
-    addLog('\$ spidey-batch-complete: $completed/${_batchQueue.length} tracks finished');
+    addLog('\$ vinx-batch-complete: $completed/${_batchQueue.length} tracks finished');
     if (completed > 0) {
       unawaited(_notificationService.sendBatchCompleteNotification(
         count: completed,

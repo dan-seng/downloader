@@ -10,10 +10,36 @@ on:
 
 jobs:
   # ==========================================
+  # Shared Static Analysis & Unit Tests Gate
+  # ==========================================
+  analyze-and-test:
+    name: Analyze & Test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Install Dependencies
+        run: flutter pub get
+
+      - name: Run Static Analysis & Tests
+        run: |
+          flutter analyze
+          flutter test --exclude-tags integration
+
+  # ==========================================
   # Linux Desktop Release Build
   # ==========================================
   build-linux:
     name: Build Linux Desktop (x64)
+    needs: [analyze-and-test]
     runs-on: ubuntu-latest
 
     steps:
@@ -34,19 +60,22 @@ jobs:
       - name: Install Dependencies
         run: flutter pub get
 
-      - name: Run Static Analysis & Tests
-        run: |
-          flutter analyze
-          flutter test --exclude-tags integration
-
       - name: Build Standalone Linux Executable
         run: flutter build linux --release
 
       - name: Bundle Linux Engine Subsystem (yt-dlp & FFmpeg)
         run: |
           dest="build/linux/x64/release/bundle"
-          echo "Fetching official standalone yt-dlp..."
-          curl -L -o "$dest/yt-dlp" "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp"
+          echo "Fetching official standalone yt-dlp and verifying SHA-256..."
+          curl -fSL -o "$dest/yt-dlp" "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp"
+          curl -fSL -o "SHA2-256SUMS" "https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS"
+          expected_hash=$(grep -E "  yt-dlp$" SHA2-256SUMS | awk '{print $1}')
+          actual_hash=$(sha256sum "$dest/yt-dlp" | awk '{print $1}')
+          if [ -z "$expected_hash" ] || [ "$expected_hash" != "$actual_hash" ]; then
+            echo "yt-dlp SHA-256 verification failed! expected=$expected_hash actual=$actual_hash"
+            exit 1
+          fi
+          rm -f SHA2-256SUMS
           chmod +x "$dest/yt-dlp"
           echo "Fetching official static FFmpeg..."
           curl -L -o "ffmpeg.tar.xz" "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz"
@@ -80,6 +109,7 @@ jobs:
   # ==========================================
   build-windows:
     name: Build Windows Desktop (.exe x64)
+    needs: [analyze-and-test]
     runs-on: windows-latest
 
     steps:
@@ -101,8 +131,16 @@ jobs:
       - name: Bundle Windows Engine Subsystem (yt-dlp & FFmpeg)
         run: |
           $dest = "build\windows\x64\runner\Release"
-          Write-Host "Fetching official standalone yt-dlp.exe..."
+          Write-Host "Fetching official standalone yt-dlp.exe and verifying SHA-256..."
           Invoke-WebRequest -Uri "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" -OutFile "$dest\yt-dlp.exe"
+          Invoke-WebRequest -Uri "https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS" -OutFile "SHA2-256SUMS"
+          $expectedLine = Get-Content "SHA2-256SUMS" | Where-Object { $_ -match '\syt-dlp\.exe$' } | Select-Object -First 1
+          $expectedHash = ($expectedLine -split '\s+')[0].ToLower()
+          $actualHash = (Get-FileHash -Algorithm SHA256 "$dest\yt-dlp.exe").Hash.ToLower()
+          if (-not $expectedHash -or $expectedHash -ne $actualHash) {
+            throw "yt-dlp.exe SHA-256 verification failed! expected=$expectedHash actual=$actualHash"
+          }
+          Remove-Item -Force "SHA2-256SUMS"
           Write-Host "Fetching official standalone FFmpeg..."
           Invoke-WebRequest -Uri "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip" -OutFile "ffmpeg.zip"
           Expand-Archive -Path "ffmpeg.zip" -DestinationPath "ffmpeg_extracted"
@@ -147,6 +185,7 @@ jobs:
   # ==========================================
   build-android:
     name: Build Android Mobile (APK)
+    needs: [analyze-and-test]
     runs-on: ubuntu-latest
 
     steps:

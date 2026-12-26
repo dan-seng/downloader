@@ -481,8 +481,8 @@ void main() {
 
     test('updateEngine downloads new binary and updates engine state', () async {
       final mockProcess = _MockControllerProcessService({
-        'chmod +x /tmp/test_home_update/.spidey_dlx/bin/yt-dlp': io.ProcessResult(1, 0, '', ''),
-        '/tmp/test_home_update/.spidey_dlx/bin/yt-dlp --version': io.ProcessResult(2, 0, '2025.02.20\n', ''),
+        'chmod +x /tmp/test_home_update/.vinx/bin/yt-dlp': io.ProcessResult(1, 0, '', ''),
+        '/tmp/test_home_update/.vinx/bin/yt-dlp --version': io.ProcessResult(2, 0, '2025.02.20\n', ''),
         'ffmpeg -version': io.ProcessResult(3, 0, 'ffmpeg version 6.1\n', ''),
       });
       final engineService = EngineService(
@@ -518,8 +518,8 @@ void main() {
       final mockProcess = _MockControllerProcessService({
         'yt-dlp --version': io.ProcessResult(1, 0, '2025.01.10\n', ''),
         'ffmpeg -version': io.ProcessResult(2, 0, 'ffmpeg version 6.1\n', ''),
-        'chmod +x ${tempDir.path}/.spidey_dlx/bin/yt-dlp': io.ProcessResult(3, 0, '', ''),
-        '${tempDir.path}/.spidey_dlx/bin/yt-dlp --version': io.ProcessResult(4, 0, '2025.02.20\n', ''),
+        'chmod +x ${tempDir.path}/.vinx/bin/yt-dlp': io.ProcessResult(3, 0, '', ''),
+        '${tempDir.path}/.vinx/bin/yt-dlp --version': io.ProcessResult(4, 0, '2025.02.20\n', ''),
       });
       final engineService = EngineService(
         processService: mockProcess,

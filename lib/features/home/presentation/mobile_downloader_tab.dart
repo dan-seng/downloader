@@ -521,10 +521,14 @@ class _MobileDownloaderTabState extends State<MobileDownloaderTab> {
                                         style: TextStyle(fontSize: 11, color: textDim),
                                       ),
                                       const SizedBox(height: 2),
-Text(
+                                      Text(
                                         _isAudioMode
                                             ? _getAudioFormatDisplay(dlCtrl)
-                                            : (dlCtrl.selectedQuality?.label ?? 'Best Available'),
+                                            : (dlCtrl.selectedQuality != null
+                                                ? (dlCtrl.selectedQuality!.formattedSize.isNotEmpty
+                                                    ? '${dlCtrl.selectedQuality!.label} · ${dlCtrl.selectedQuality!.formattedSize}'
+                                                    : dlCtrl.selectedQuality!.label)
+                                                : 'Best Available'),
                                       style: TextStyle(
                                         fontSize: 13.5,
                                         fontWeight: FontWeight.bold,

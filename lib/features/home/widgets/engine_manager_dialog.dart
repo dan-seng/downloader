@@ -463,7 +463,7 @@ class EngineManagerDialog extends StatelessWidget {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        'Why packages matter: Video platforms frequently alter stream algorithms. When extractions fail, clicking "UPDATE" installs the latest binaries into your local user vault (~/.spidey_dlx/bin) without requiring VINX reinstallation. FFmpeg is required to mux video and audio streams together.',
+                        'Why packages matter: Video platforms frequently alter stream algorithms. When extractions fail, clicking "UPDATE" installs the latest binaries into your local user vault (~/.vinx/bin) without requiring VINX reinstallation. FFmpeg is required to mux video and audio streams together.',
                         style: TextStyle(
                           fontSize: 10.5,
                           height: 1.4,

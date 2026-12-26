@@ -11,6 +11,7 @@ class QualityOption {
   final bool isAudioOnly;
   final String formatSpecifier;
   final int? estimatedBytes;
+  final bool isSizeEstimated;
 
   const QualityOption({
     required this.id,
@@ -20,14 +21,19 @@ class QualityOption {
     this.isAudioOnly = false,
     required this.formatSpecifier,
     this.estimatedBytes,
+    this.isSizeEstimated = false,
   });
 
-  String get formattedSize =>
-      estimatedBytes != null ? Formatters.formatBytes(estimatedBytes) : '';
+  String get formattedSize {
+    if (estimatedBytes == null || estimatedBytes! <= 0) return '';
+    final formatted = Formatters.formatBytes(estimatedBytes);
+    return isSizeEstimated ? '~$formatted' : formatted;
+  }
 
   /// Derives user-friendly quality choices from a [VideoInfo] payload.
   static List<QualityOption> fromVideoInfo(VideoInfo videoInfo) {
     final options = <QualityOption>[];
+    final duration = videoInfo.duration;
 
     // Collect available video heights
     final heights = <int>{};
@@ -39,52 +45,114 @@ class QualityOption {
 
     final sortedHeights = heights.toList()..sort((a, b) => b.compareTo(a));
 
-    // Helper to calculate estimated bytes for a resolution
-    int? getEstimatedBytes(int targetHeight) {
-      final vFormat = videoInfo.formats.cast<VideoFormat?>().firstWhere(
-        (f) =>
-            f != null &&
-            f.hasVideo &&
-            (f.height == targetHeight ||
-                (f.height != null &&
-                    (f.height! - targetHeight).abs() <= 16)),
-        orElse: () => null,
-      );
-      final aFormat = videoInfo.formats.cast<VideoFormat?>().firstWhere(
-        (f) =>
-            f != null &&
-            f.isAudioOnly &&
-            f.fileSize != null &&
-            f.fileSize! > 0,
-        orElse: () => null,
-      );
+    VideoFormat? pickBestAudio() {
+      final candidates = videoInfo.formats.where((f) => f.isAudioOnly).toList();
+      if (candidates.isEmpty) return null;
 
-      final vSize = vFormat?.fileSize;
-      final aSize = aFormat?.fileSize;
-      if (vSize != null && aSize != null) {
-        return vSize + aSize;
-      } else if (vSize != null) {
-        return vSize;
+      // Prefer AAC/M4A (matches MP4 merge & yt-dlp selection), exact-size non-HLS streams,
+      // then highest known size/bitrate.
+      candidates.sort((a, b) {
+        final aAac = a.isAac || a.extension == 'm4a' ? 1 : 0;
+        final bAac = b.isAac || b.extension == 'm4a' ? 1 : 0;
+        if (aAac != bAac) return bAac.compareTo(aAac);
+
+        final aExact = a.hasExactSize ? 1 : 0;
+        final bExact = b.hasExactSize ? 1 : 0;
+        if (aExact != bExact) return bExact.compareTo(aExact);
+
+        final aNonHls = a.isHls ? 0 : 1;
+        final bNonHls = b.isHls ? 0 : 1;
+        if (aNonHls != bNonHls) return bNonHls.compareTo(aNonHls);
+
+        final aSize = a.estimatedSizeBytes(duration) ?? 0;
+        final bSize = b.estimatedSizeBytes(duration) ?? 0;
+        if (aSize != bSize) return bSize.compareTo(aSize);
+
+        return (b.tbr ?? 0).compareTo(a.tbr ?? 0);
+      });
+      return candidates.first;
+    }
+
+    VideoFormat? pickBestVideo(int targetHeight) {
+      final candidates = videoInfo.formats
+          .where((f) =>
+              f.hasVideo &&
+              f.height != null &&
+              (f.height == targetHeight || (f.height! - targetHeight).abs() <= 16))
+          .toList();
+      if (candidates.isEmpty) return null;
+
+      // Prefer H.264/MP4 streams with exact byte sizes over HLS (`m3u8_native`)
+      // streams whose `tbr` reflects peak bandwidth instead of average bitrate.
+      candidates.sort((a, b) {
+        final aH264 = a.isH264 ? 1 : 0;
+        final bH264 = b.isH264 ? 1 : 0;
+        if (aH264 != bH264) return bH264.compareTo(aH264);
+
+        final aMp4 = a.extension == 'mp4' ? 1 : 0;
+        final bMp4 = b.extension == 'mp4' ? 1 : 0;
+        if (aMp4 != bMp4) return bMp4.compareTo(aMp4);
+
+        final aExact = a.hasExactSize ? 1 : 0;
+        final bExact = b.hasExactSize ? 1 : 0;
+        if (aExact != bExact) return bExact.compareTo(aExact);
+
+        final aNonHls = a.isHls ? 0 : 1;
+        final bNonHls = b.isHls ? 0 : 1;
+        if (aNonHls != bNonHls) return bNonHls.compareTo(aNonHls);
+
+        final aSize = a.estimatedSizeBytes(duration) ?? 0;
+        final bSize = b.estimatedSizeBytes(duration) ?? 0;
+        if (aSize != bSize) return bSize.compareTo(aSize);
+
+        return (b.tbr ?? 0).compareTo(a.tbr ?? 0);
+      });
+      return candidates.first;
+    }
+
+    final bestAudio = pickBestAudio();
+
+    // Helper to calculate estimated bytes and accuracy flag for a resolution.
+    (int?, bool) estimateForHeight(int targetHeight) {
+      final vFormat = pickBestVideo(targetHeight);
+      if (vFormat == null) return (null, false);
+
+      final vSize = vFormat.estimatedSizeBytes(duration);
+      final vApprox = vFormat.isSizeApproximated(duration);
+
+      // Combined stream already includes audio — do not double-count.
+      if (vFormat.isCombined) {
+        return (vSize, vApprox);
       }
-      return null;
+
+      final aSize = bestAudio?.estimatedSizeBytes(duration);
+      final aApprox = bestAudio?.isSizeApproximated(duration) ?? false;
+
+      if (vSize != null && aSize != null) {
+        return (vSize + aSize, vApprox || aApprox);
+      } else if (vSize != null) {
+        return (vSize, true);
+      }
+      return (null, false);
     }
 
     final maxHeight = sortedHeights.isNotEmpty ? sortedHeights.first : null;
-    final bestEstimatedBytes =
-        maxHeight != null ? getEstimatedBytes(maxHeight) : null;
+    final bestSize = maxHeight != null ? estimateForHeight(maxHeight) : (null, false);
     final bestLabel = maxHeight != null
         ? 'Best Quality (${maxHeight}p)'
         : 'Best Available Quality';
 
-    // Best Video + Audio option
+    // Best Video + Audio option — prefer universal H.264/AAC for OS thumbnail compatibility.
     options.add(
       QualityOption(
         id: 'best',
         label: bestLabel,
         extension: 'mp4',
         height: maxHeight,
-        formatSpecifier: 'bv*+ba/b',
-        estimatedBytes: bestEstimatedBytes,
+        formatSpecifier:
+            'bv*[vcodec^=avc1]+ba[acodec^=mp4a]/bv*[ext=mp4]+ba[ext=m4a]/bv*+ba/b',
+        estimatedBytes: bestSize.$1,
+        isSizeEstimated: bestSize.$2,
       ),
     );
 
@@ -112,6 +180,7 @@ class QualityOption {
 
     for (final targetHeight in sortedHeights) {
       final name = getResolutionName(targetHeight);
+      final sizeInfo = estimateForHeight(targetHeight);
       options.add(
         QualityOption(
           id: '${targetHeight}p',
@@ -119,21 +188,16 @@ class QualityOption {
           extension: 'mp4',
           height: targetHeight,
           formatSpecifier:
-              'bv*[height=$targetHeight]+ba/b[height=$targetHeight]/bv*[height<=$targetHeight]+ba/b[height<=$targetHeight]',
-          estimatedBytes: getEstimatedBytes(targetHeight),
+              'bv*[height=$targetHeight][vcodec^=avc1]+ba[acodec^=mp4a]/bv*[height=$targetHeight][ext=mp4]+ba[ext=m4a]/bv*[height=$targetHeight]+ba/b[height=$targetHeight]/bv*[height<=$targetHeight][vcodec^=avc1]+ba[acodec^=mp4a]/bv*[height<=$targetHeight]+ba/b[height<=$targetHeight]',
+          estimatedBytes: sizeInfo.$1,
+          isSizeEstimated: sizeInfo.$2,
         ),
       );
     }
 
     // Audio-only option
-    final audioFormat = videoInfo.formats.cast<VideoFormat?>().firstWhere(
-      (f) =>
-          f != null &&
-          f.isAudioOnly &&
-          f.fileSize != null &&
-          f.fileSize! > 0,
-      orElse: () => null,
-    );
+    final audioBytes = bestAudio?.estimatedSizeBytes(duration);
+    final audioApprox = bestAudio?.isSizeApproximated(duration) ?? false;
 
     options.add(
       QualityOption(
@@ -142,7 +206,8 @@ class QualityOption {
         extension: 'mp3',
         isAudioOnly: true,
         formatSpecifier: 'ba/b',
-        estimatedBytes: audioFormat?.fileSize,
+        estimatedBytes: audioBytes,
+        isSizeEstimated: audioApprox,
       ),
     );
 

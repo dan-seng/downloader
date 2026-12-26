@@ -147,8 +147,8 @@ void main() {
       expect(info.ffmpegAvailable, isFalse);
     });
 
-    test('downloads and verifies yt-dlp into user bin with mock downloader', () async {
-      final userBinDir = '${tempDir.path}/.spidey_dlx/bin';
+    test('downloads and verifies yt-dlp into user bin (~/.vinx/bin) with mock downloader', () async {
+      final userBinDir = '${tempDir.path}/.vinx/bin';
       final targetPath = '$userBinDir/yt-dlp';
 
       final mockProcess = _MockProcessService({
@@ -233,7 +233,7 @@ void main() {
     });
 
     test('downloads and installs all packages sequentially', () async {
-      final userBinDir = '${tempDir.path}/.spidey_dlx/bin';
+      final userBinDir = '${tempDir.path}/.vinx/bin';
       final ytdlpPath = '$userBinDir/yt-dlp';
       final ffmpegPath = '$userBinDir/ffmpeg';
 

@@ -530,5 +530,180 @@ void main() {
       // If ffmpeg not resolved yet, omitted
       expect(fakeService.lastArguments!.contains('--ffmpeg-location'), isFalse);
     });
+
+    test('embeds thumbnail and metadata for video downloads when FFmpeg is available', () async {
+      final fakeProcess = FakeStreamProcess();
+      fakeService.process = fakeProcess;
+
+      final tempDir = io.Directory.systemTemp.createTempSync('vinx_dl_test_');
+      addTearDown(() {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+
+      final engine = EngineService(
+        customHomeDir: tempDir.path,
+        processService: _FakeVersionProcessService(),
+      );
+      await engine.checkEngine();
+
+      final svc = DownloadService(
+        processService: fakeService,
+        engineService: engine,
+      );
+
+      const video = VideoInfo(
+        id: 'test-vid-thumb',
+        title: 'Thumbnail Video',
+        formats: [],
+      );
+      const quality = QualityOption(
+        id: '1080p',
+        label: '1080p',
+        extension: 'mp4',
+        formatSpecifier: 'bv*[vcodec^=avc1]+ba[acodec^=mp4a]/bv*+ba/b',
+      );
+
+      final downloadFuture = svc.startDownload(
+        video: video,
+        quality: quality,
+        destinationDirectory: tempDir.path,
+        onProgress: (_) {},
+      );
+
+      await Future.delayed(const Duration(milliseconds: 10));
+      fakeProcess.completeProcess(0);
+      await downloadFuture;
+
+      final args = fakeService.lastArguments!;
+      expect(args.contains('--embed-thumbnail'), isTrue);
+      expect(args.contains('--convert-thumbnails'), isTrue);
+      expect(args[args.indexOf('--convert-thumbnails') + 1], equals('jpg'));
+      expect(args.contains('--add-metadata'), isTrue);
+    });
+
+    test('sanitizeLog replaces yt-dlp branding with vinx_engine', () {
+      expect(
+        DownloadService.sanitizeLog('[youtube] Extracting with yt-dlp v2026'),
+        equals('[engine] Extracting with vinx_engine v2026'),
+      );
+    });
+
+    test('includes quality tag in output template so multiple qualities do not collide', () async {
+      final fakeProcess720 = FakeStreamProcess();
+      fakeService.process = fakeProcess720;
+
+      const video = VideoInfo(
+        id: 'multi-q',
+        title: 'Multi Quality Video',
+        formats: [],
+      );
+      const q720 = QualityOption(
+        id: '720p',
+        label: 'HD (720p) — MP4',
+        extension: 'mp4',
+        height: 720,
+        formatSpecifier: 'bv*[height=720]+ba/b[height=720]',
+      );
+      const q1080 = QualityOption(
+        id: '1080p',
+        label: 'Full HD (1080p) — MP4',
+        extension: 'mp4',
+        height: 1080,
+        formatSpecifier: 'bv*[height=1080]+ba/b[height=1080]',
+      );
+
+      final f720 = downloadService.startDownload(
+        video: video,
+        quality: q720,
+        destinationDirectory: '/tmp',
+        onProgress: (_) {},
+      );
+      await Future.delayed(const Duration(milliseconds: 10));
+      fakeProcess720.completeProcess(0);
+      await f720;
+      final out720 = fakeService.lastArguments![fakeService.lastArguments!.indexOf('-o') + 1];
+
+      final fakeProcess1080 = FakeStreamProcess();
+      fakeService.process = fakeProcess1080;
+      final f1080 = downloadService.startDownload(
+        video: video,
+        quality: q1080,
+        destinationDirectory: '/tmp',
+        onProgress: (_) {},
+      );
+      await Future.delayed(const Duration(milliseconds: 10));
+      fakeProcess1080.completeProcess(0);
+      await f1080;
+      final out1080 = fakeService.lastArguments![fakeService.lastArguments!.indexOf('-o') + 1];
+
+      expect(out720, equals('/tmp/%(title)s [720p].%(ext)s'));
+      expect(out1080, equals('/tmp/%(title)s [1080p].%(ext)s'));
+      expect(out720, isNot(equals(out1080)));
+    });
+
+    test('parses file path from has already been downloaded message', () async {
+      final fakeProcess = FakeStreamProcess();
+      fakeService.process = fakeProcess;
+
+      const video = VideoInfo(
+        id: 'already-vid',
+        title: 'Existing Video',
+        formats: [],
+      );
+      const quality = QualityOption(
+        id: '720p',
+        label: '720p',
+        extension: 'mp4',
+        height: 720,
+        formatSpecifier: 'bv*[height=720]+ba/b[height=720]',
+      );
+
+      DownloadTask? lastTask;
+      final downloadFuture = downloadService.startDownload(
+        video: video,
+        quality: quality,
+        destinationDirectory: '/tmp',
+        onProgress: (task) => lastTask = task,
+      );
+
+      await Future.delayed(const Duration(milliseconds: 10));
+      fakeProcess.emitStdout('[download] /tmp/Existing Video [720p].mp4 has already been downloaded\n');
+      await Future.delayed(const Duration(milliseconds: 10));
+      fakeProcess.completeProcess(0);
+      await downloadFuture;
+
+      expect(lastTask?.destinationPath, equals('/tmp/Existing Video [720p].mp4'));
+      expect(lastTask?.progress, equals(1.0));
+      expect(lastTask?.status, equals(DownloadStatus.completed));
+    });
   });
+}
+
+class _FakeVersionProcessService implements ProcessService {
+  @override
+  Future<io.ProcessResult> run(
+    String executable,
+    List<String> arguments, {
+    String? workingDirectory,
+    Map<String, String>? environment,
+  }) async {
+    if (executable == 'yt-dlp' && arguments.contains('--version')) {
+      return io.ProcessResult(1, 0, '2026.01.01\n', '');
+    }
+    if (executable == 'ffmpeg' && arguments.contains('-version')) {
+      return io.ProcessResult(2, 0, 'ffmpeg version 7.0\n', '');
+    }
+    return io.ProcessResult(3, 1, '', 'not found');
+  }
+
+  @override
+  Future<io.Process> start(
+    String executable,
+    List<String> arguments, {
+    String? workingDirectory,
+    Map<String, String>? environment,
+    io.ProcessStartMode mode = io.ProcessStartMode.normal,
+  }) {
+    throw UnimplementedError();
+  }
 }

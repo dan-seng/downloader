@@ -122,7 +122,7 @@ class _TerminalLogConsoleState extends State<TerminalLogConsole> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
-                        'spidey_engine · ${widget.logs.length} logs',
+                        'vinx_engine · ${widget.logs.length} logs',
                         style: TextStyle(
                           fontSize: 10.5,
                           color: textDim,
